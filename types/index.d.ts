@@ -51,6 +51,9 @@ export interface Page {
    */
   handler(request: unknown, response: unknown, next?: (error: unknown) => void): Promise<void> | undefined;
 
+  /** A vanilla Node HTTP listener that reports failures as HTTP 500 responses. */
+  listener(request: unknown, response: ServerResponse | unknown): Promise<void>;
+
   /** Resolves every block concurrently, then writes the finished response. */
   render(request: unknown, response: ServerResponse | unknown): Promise<void>;
 
@@ -65,7 +68,7 @@ export interface LoadedPage extends Omit<Page, 'parts'> {
   readonly dependencies: readonly string[];
   /** `undefined` until the first compile finishes. */
   readonly parts: readonly Part[] | undefined;
-  /** The compile promise. Reading it after a failure starts a fresh attempt. */
+  /** The compile promise. Reading it after a failure retries after the 250 ms backoff. */
   readonly ready: Promise<Page>;
   /** Drops the compiled page so the next use rebuilds from disk. */
   invalidate(): Promise<Page>;
@@ -120,8 +123,8 @@ export declare class WeldSyntaxError extends SyntaxError {
   readonly column?: number;
 }
 
-/** Returns a page synchronously and compiles it in the background. */
-export declare function load(filename: string): LoadedPage;
+/** Returns a page synchronously; pass true to defer compilation until first use. */
+export declare function load(filename: string, lazy?: boolean): LoadedPage;
 
 /** Empties the page cache and stops any watchers. */
 export declare function clearLoaded(): void;

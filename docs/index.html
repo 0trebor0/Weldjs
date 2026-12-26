@@ -883,31 +883,36 @@ app.get('/profile', page.handler);</code></pre>
     exported.</p>
   </div>
 
-  <div class="sig">load(filename)</div>
+  <div class="sig">load(filename, lazy?)</div>
   <p>Returns a page <strong>synchronously</strong> and compiles it in the background, so a server
-  needs no async wrapper. Requests arriving before compilation finishes wait for it. Loading the
-  same resolved path again returns the same page rather than compiling it twice.</p>
+  needs no async wrapper. Pass <code>true</code> to defer compilation until the first request or
+  explicit <code>page.ready</code> access, trading first-use latency for lower startup work.
+  Requests arriving before compilation finishes wait for it. Loading the same resolved path again
+  returns the same page rather than compiling it twice.</p>
 <pre><code>const home = load(path.join(__dirname, &#39;views&#39;, &#39;home.html&#39;));
 
 app.get(&#39;/&#39;, home.handler);
-app.listen(3000);</code></pre>
+app.listen(3000);
+
+const reports = load(path.join(__dirname, &#39;views&#39;, &#39;reports.html&#39;), true);
+app.get(&#39;/reports&#39;, reports.handler);</code></pre>
   <p>A compile failure is reported on stderr immediately and rejects <code>page.ready</code>;
   requests then fail through <code>next</code>. To stop the process instead of serving errors,
   add <code>page.ready.catch(() =&gt; process.exit(1))</code>.</p>
 
   <div class="ok">
     <p><strong>A failed compile is retried.</strong> Only a successful compile is cached, so
-    correcting the file is picked up by the next request — the running server recovers without a
-    restart, holding the same page object. A page that stays broken is recompiled on each request,
-    measured at 0.45 ms versus 0.012 ms for a healthy one, so a persistent failure costs throughput
-    until it is fixed.</p>
+    the running server recovers without a restart while holding the same page object. Requests
+    reuse the most recent error for 250 ms, then the next request retries compilation. This prevents
+    a persistently broken page from recompiling on every request while still recovering
+    automatically after it is corrected.</p>
   </div>
 
   <div class="sig">page.ready</div>
   <p>The compile promise, for callers who want to await compilation or fail at boot. It is a
-  <strong>getter, not a fixed promise</strong>: reading it after a failure starts a fresh compile
-  rather than replaying the old error, which is what lets a corrected file recover without a
-  restart.</p>
+  <strong>getter, not a fixed promise</strong>: after the 250 ms retry delay, reading it starts a
+  fresh compile; reads inside that delay replay the current error. This lets a corrected file
+  recover without a restart while bounding repeated work.</p>
 <pre><code>const page = load(&#39;./views/home.html&#39;);
 
 // Fail at boot rather than serving errors.
@@ -949,17 +954,15 @@ console.log(page.dependencies);   // [] before this point, populated after
   to <code>next</code>. Sets <code>content-type: text/html; charset=utf-8</code> only if nothing
   has set it already.</p>
 <pre><code>app.get(&#39;/&#39;, page.handler);</code></pre>
-  <p>Called without <code>next</code>, it returns the promise instead, so a vanilla server can
-  handle the failure itself rather than having it swallowed. <strong>You must attach a
-  <code>catch</code>.</strong> Passing it straight to <code>http.createServer(page.handler)</code>
-  leaves the rejection unhandled, which terminates the process on the first failing block:</p>
-<pre><code>http.createServer((request, response) =&gt; {
-  page.handler(request, response).catch((error) =&gt; {
-    console.error(error);
-    if (!response.headersSent) response.writeHead(500);
-    response.end(&#39;Internal Server Error&#39;);
-  });
-});</code></pre>
+  <p>Called without <code>next</code>, it returns the promise. Use
+  <code>page.listener</code> when passing a page directly to a vanilla Node HTTP server.</p>
+
+  <div class="sig">page.listener(request, response)</div>
+  <p>A vanilla Node HTTP listener. It renders and ends successful responses, logs failures, sends
+  <code>500 Internal Server Error</code> as plain text when nothing has been written, and destroys
+  a response whose headers have already been sent. It is safe to pass directly to
+  <code>http.createServer</code>.</p>
+<pre><code>http.createServer(page.listener);</code></pre>
 
   <div class="sig">page.render(request, response)</div>
   <p>Streams the page, writing static buffers directly and awaiting <code>'drain'</code> on
@@ -1042,8 +1045,8 @@ if (process.env.NODE_ENV !== &#39;production&#39;) watch(page);</code></pre>
   <p>It does <strong>not</strong> stop the process. <code>load()</code> reports the failure on
   stderr immediately and rejects <code>page.ready</code>; requests for that page then fail through
   <code>next</code> while the rest of the server keeps serving. Only a successful compile is
-  cached, so fixing the file recovers on the next request. To exit at boot instead, await it
-  yourself:</p>
+  cached. A failure is reused for 250 ms before the next request retries, so fixing the file
+  recovers automatically. To exit at boot instead, await it yourself:</p>
 <pre><code>await page.ready;   // or: page.ready.catch(() =&gt; process.exit(1))</code></pre>
   <p>Export problems throw <code>TypeError</code> at render time, from the request that caused them.
   The message names the block and the page, and the original error is kept as

@@ -10,6 +10,48 @@ const { shared } = require('./shared');
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+/**
+ * Destroys a failed listener response when the Node response supports it.
+ * @param {*} response Node response used by a vanilla HTTP listener.
+ * @param {*} error Failure associated with the connection.
+ * @returns {void}
+ */
+function destroyListenerResponse(response, error) {
+  if (typeof response.destroy !== 'function') return;
+
+  try {
+    response.destroy(error);
+  } catch (destroyError) {
+    console.error(destroyError);
+  }
+}
+
+/**
+ * Reports a listener failure and completes or destroys its Node response.
+ * @param {*} response Node response used by a vanilla HTTP listener.
+ * @param {*} error Failure from compilation or rendering.
+ * @returns {void}
+ */
+function finishListenerError(response, error) {
+  console.error(error);
+
+  try {
+    if (response.headersSent) {
+      destroyListenerResponse(response, error);
+      return;
+    }
+
+    if (typeof response.setHeader === 'function') {
+      response.setHeader('content-type', 'text/plain; charset=utf-8');
+    }
+    response.statusCode = 500;
+    response.end('Internal Server Error');
+  } catch (responseError) {
+    console.error(responseError);
+    destroyListenerResponse(response, responseError);
+  }
+}
+
 function getCode(source, part) {
   return source.subarray(part.codeStart, part.codeEnd).toString('utf8');
 }
@@ -397,6 +439,16 @@ async function compileSource(input, options = {}) {
     return finished;
   }
 
+  /**
+   * Serves a page from a vanilla Node server and completes caught failures.
+   * @param {*} request Incoming request passed to the page blocks.
+   * @param {*} response Node response to render or terminate on failure.
+   * @returns {Promise<void>} Resolves after success or caught failure handling.
+   */
+  function listener(request, response) {
+    return handler(request, response).catch((error) => finishListenerError(response, error));
+  }
+
   // The source buffer is deliberately not retained: nothing after compilation
   // reads it, and holding it would double the memory cost of every page.
   return Object.freeze({
@@ -407,6 +459,7 @@ async function compileSource(input, options = {}) {
     // this array and its entries mutable.
     parts: Object.freeze(runtimeParts.map((part) => Object.freeze(part))),
     handler,
+    listener,
     render,
     renderToBuffer
   });
@@ -425,18 +478,23 @@ async function compileFile(filename) {
 // Pages already loaded, keyed by resolved path, so that loading the same file
 // twice does not compile it twice or run its setup blocks twice.
 const loaded = new Map();
+const COMPILE_RETRY_DELAY_MS = 250;
 
-// Returns a page synchronously and compiles it in the background, so a server
-// needs no async wrapper just to hold the await:
+// Returns a page synchronously and compiles it in the background by default, so
+// a server needs no async wrapper just to hold the await. Passing true defers
+// compilation until the page is first used:
 //
 //   const home = weld.load('./views/home.html');
 //   app.get('/', home.handler);
 //   app.listen(3000);
 //
 // Requests arriving before compilation finishes wait for it rather than failing.
-function load(filename) {
+function load(filename, lazy = false) {
   if (typeof filename !== 'string' || filename.length === 0) {
     throw new TypeError('load() requires a non-empty string path');
+  }
+  if (typeof lazy !== 'boolean') {
+    throw new TypeError('load() lazy argument must be a boolean');
   }
 
   const absolute = path.resolve(filename);
@@ -445,23 +503,31 @@ function load(filename) {
 
   let compiled = null;
   let pending = null;
+  let failedAt = 0;
+  let failure = null;
 
-  // A successful compile is kept forever; a failed one is not. Evicting the map
-  // entry is not enough on its own, because a server calls load() once at boot
-  // and then holds this page object — so the retry has to live here, on the page
-  // itself. A corrected file is picked up by the next request, with no restart.
+  // A successful compile is kept forever. A failed compile is replayed briefly
+  // so a broken page cannot turn every request into another filesystem read and
+  // compile, then retried automatically once the delay expires.
   function ensureCompiled() {
     if (compiled !== null) return Promise.resolve(compiled);
     if (pending !== null) return pending;
+    if (failure !== null && Date.now() - failedAt < COMPILE_RETRY_DELAY_MS) {
+      return Promise.reject(failure);
+    }
 
     pending = compileFile(absolute).then(
       (result) => {
         compiled = result;
         pending = null;
+        failedAt = 0;
+        failure = null;
         return result;
       },
       (error) => {
         pending = null;
+        failedAt = Date.now();
+        failure = error;
 
         // A compile failure would otherwise stay invisible until the first
         // request, where compileFile used to stop the server at boot. Report it
@@ -484,8 +550,9 @@ function load(filename) {
       return compiled === null ? [] : compiled.dependencies;
     },
 
-    // A getter, not a fixed promise: after a failure it starts a fresh attempt,
-    // so awaiting it again re-checks the file rather than replaying the error.
+    // A getter, not a fixed promise: after the retry delay it starts a fresh
+    // attempt, so awaiting it again re-checks the file instead of retrying on
+    // every request.
     get ready() {
       return ensureCompiled();
     },
@@ -502,6 +569,8 @@ function load(filename) {
     invalidate() {
       compiled = null;
       pending = null;
+      failedAt = 0;
+      failure = null;
       return ensureCompiled();
     },
 
@@ -516,6 +585,13 @@ function load(filename) {
       return finished;
     },
 
+    listener(request, response) {
+      return ensureCompiled().then(
+        (page_) => page_.listener(request, response),
+        (error) => finishListenerError(response, error)
+      );
+    },
+
     render(request, response) {
       return ensureCompiled().then((page_) => page_.render(request, response));
     },
@@ -527,9 +603,9 @@ function load(filename) {
 
   loaded.set(absolute, page);
 
-  // Start compiling now rather than on the first request, and keep this kickoff
-  // rejection handled — callers observe failures through ready or next.
-  ensureCompiled().catch(() => {});
+  // Eager compilation remains the default. Lazy pages compile on their first
+  // ready/handler/render access, and this kickoff rejection stays handled.
+  if (!lazy) ensureCompiled().catch(() => {});
   return page;
 }
 

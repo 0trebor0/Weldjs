@@ -11,10 +11,14 @@
 
 ### Added
 
+- Express is now a development-only dependency, with a local HTTP integration test covering real Express routing, static asset delivery, and atomic error responses. It is not installed as a runtime dependency of published WeldJS packages.
+- `load(filename, true)` defers page compilation until the first request or explicit `page.ready` access, reducing startup work for pages that are rarely used. Eager background compilation remains the default.
+- `page.listener` safely serves loaded or compiled pages from a vanilla Node HTTP server. It preserves normal rendering, reports failures as plain-text 500 responses before headers are sent, and destroys responses that have already started.
 - `npm run bench:http` measures concurrent HTTP workloads against 1,000 routed pages, including large exports and slow readers. It verifies response bytes and request isolation, reports latency percentiles, throughput, separate server CPU/memory, errors, and backpressure drain events, and cleans up its temporary project. Use `npm run bench:http -- --smoke` for a short check.
 
 ### Fixed
 
+- Failed `load()` compilations now reuse the reported error for 250 ms before retrying, so a persistently broken page no longer recompiles on every request. Successful compilation remains cached, while corrected pages recover automatically on a request after the delay.
 - The users demo loads its browser code from `/assets/users.js`, served by both example servers, so Express's strict CSP no longer blocks the display script. Documentation inline scripts and styles are allowed by their exact SHA-256 hashes, without enabling arbitrary inline code.
 - The Express demo now watches its includes page as well as `/users` in development, so edits to the example header and footer take effect without restarting.
 - README and full documentation now match source-buffer ownership, cached loading, namespaced browser data, SQLite requirements, benchmark commands, and example routes. The README Express snippet includes its required imports; older coverage measurements are marked historical.

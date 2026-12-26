@@ -83,14 +83,6 @@ page path alongside `page.filename` inside a failing run.
 - **Why it is not gating:** a permanently red build trains people to ignore it, and tuning
   timings blind against a runner nobody can reproduce on is how tests become meaningless.
 
-### Setup blocks all run at boot
-
-1,000 pages run 1,000 setup blocks before the first request. Pages that open their own
-connections instead of using `shared()` will exhaust a pool at startup.
-
-- **Fix:** a lazy option on `load()` that defers compilation to the first request, trading
-  first-request latency for boot cost.
-
 ### Decide whether the syntax is final
 
 The `<node>` to `<weld>` rename was breaking, and the failure mode was silent: an
@@ -126,17 +118,7 @@ Two residuals, both known:
 
 ## Known gaps
 
-- **A persistently broken page recompiles on every request** (0.45 ms versus 0.012 ms
-  healthy). Accepted deliberately; revisit with a minimum retry interval if it matters.
 - **`MAX_DEPTH` is still a constant** — only the export limit became configurable.
-- **The Express example has wiring tests using a stub Express app**, covering CSP hashes,
-  static asset mounts, and development watcher registration. Full Express integration,
-  including static file delivery, is not executed because Express is not a dependency.
-- **`page.handler` without a `next` is a footgun.** It returns the promise rather than
-  swallowing the failure, which is the right contract, but
-  `http.createServer(page.handler)` therefore leaves the rejection unhandled and the first
-  failing block terminates the process. Documented in the README and API reference; consider
-  whether a `page.listener` convenience that catches and sends a 500 is worth adding.
 
 ## Verified, no longer a concern
 

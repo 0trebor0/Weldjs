@@ -45,16 +45,7 @@ const { load } = require('weldjs');
 
 const page = load(path.join(__dirname, 'page.html'));
 
-http.createServer((request, response) => {
-  // Without a `next`, handler returns the promise rather than swallowing the
-  // failure — so a vanilla server has to catch it. Express users just write
-  // `app.get('/', page.handler)`; see below.
-  page.handler(request, response).catch((error) => {
-    console.error(error);
-    if (!response.headersSent) response.writeHead(500);
-    response.end('Internal Server Error');
-  });
-}).listen(3000, () => {
+http.createServer(page.listener).listen(3000, () => {
   console.log('http://127.0.0.1:3000');
 });
 ```
@@ -132,8 +123,10 @@ return await db.users();
 
 Beyond that:
 
-- **`load(file)`** returns a page synchronously and compiles it in the background, so a
-  server needs no async wrapper.
+- **`load(file, lazy?)`** returns a page synchronously and compiles it in the background.
+  Pass `true` to defer compilation until the first request or explicit `page.ready` access,
+  trading first-use latency for lower startup work. After a compile failure, requests reuse
+  that error for 250 ms before an automatic retry.
 - **`router(dir)`** maps a directory of `.html` files to routes, including `[slug]`
   parameters.
 - **`watch(page)`** recompiles on edit during development, tracking files pulled in by
@@ -143,6 +136,8 @@ Beyond that:
 - **`shared(key, factory)`** is a process-wide resource cache for setup blocks.
 - **`page.handler`** is a ready-made route handler: `app.get('/', page.handler)` renders,
   ends the response, and forwards errors to `next`.
+- **`page.listener`** is a vanilla Node HTTP listener: `http.createServer(page.listener)`
+  catches failures, sends a plain 500 response, and destroys an already-started response.
 - A CSP nonce on `res.locals.cspNonce` is applied to the emitted script automatically.
 
 ## Request isolation
@@ -204,8 +199,9 @@ Both shipped demo servers require **Node 22.5+** for `node:sqlite`. They serve
 `example/public/users.js` at `/assets/users.js`; the users page reads `weld.users`
 from this external script so it works under the Express demo's strict CSP.
 Documentation inline scripts and styles are allowed by hashes calculated at
-startup; restart that demo after changing those inline assets. Express is optional
-and is not a library dependency. Install it where you run the Express demo:
+startup; restart that demo after changing those inline assets. Express is optional and is not a package dependency for WeldJS consumers. It is a
+development dependency in this repository so the demo wiring is integration-tested.
+Install it where you run the Express demo:
 
 ```bash
 npm install express

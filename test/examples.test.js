@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
+const http = require('node:http');
+const express = require('express');
 const { compileSource, scan } = require('../src');
 
 const EXAMPLE = path.join(__dirname, '..', 'example');
@@ -185,4 +187,65 @@ test('README weld blocks have valid JavaScript syntax, including annotated examp
     }
   }
   assert.ok(blocks >= 7, 'README executable examples were not found');
+});
+
+test('Express integration serves Weld pages, static assets, and atomic errors', async () => {
+  const app = express();
+  const page = await compileSource(
+    '<p>hello</p><weld var="user">return request.params.user;</weld>'
+  );
+  const broken = await compileSource(
+    '<weld var="broken">throw new Error("query failed");</weld>'
+  );
+
+  app.get('/users/:user', page.handler);
+  app.get('/broken', broken.handler);
+  app.use('/assets', express.static(path.join(EXAMPLE, 'public')));
+  app.use((error, request, response, next) => {
+    if (response.headersSent) return next(error);
+    response.status(500).type('text/plain').send('Internal Server Error');
+  });
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  const request = (pathname) => new Promise((resolve, reject) => {
+    http.get({
+      host: '127.0.0.1',
+      port: server.address().port,
+      path: pathname
+    }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolve({
+        status: response.statusCode,
+        headers: response.headers,
+        body: Buffer.concat(chunks).toString()
+      }));
+    }).on('error', reject);
+  });
+
+  try {
+    const [rendered, asset, failed] = await Promise.all([
+      request('/users/Ada'),
+      request('/assets/users.js'),
+      request('/broken')
+    ]);
+
+    assert.equal(rendered.status, 200);
+    assert.match(rendered.headers['content-type'], /^text\/html/);
+    assert.match(rendered.body, /\)\.user="Ada"/);
+
+    assert.equal(asset.status, 200);
+    assert.equal(
+      asset.body,
+      fs.readFileSync(path.join(EXAMPLE, 'public', 'users.js'), 'utf8')
+    );
+
+    assert.equal(failed.status, 500);
+    assert.equal(failed.headers['content-type'], 'text/plain; charset=utf-8');
+    assert.equal(failed.body, 'Internal Server Error');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

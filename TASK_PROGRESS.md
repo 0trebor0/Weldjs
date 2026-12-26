@@ -1,5 +1,79 @@
 # Task Progress
 
+## Express integration testing — 2026-12-26
+
+- Objective/status: replace the stub-only Express coverage with a real local integration test while keeping Express development-only. Status: complete.
+- User approval: explicitly approved adding Express as a dev dependency.
+- Baseline: repository is on Node v26.13.1; `package.json` declares Node >=20, CommonJS, and no runtime dependencies. No open PRs were reported. `git diff --check` passed and the current load-focused baseline passed 20/20.
+- Installed Express 5.3.0 as `devDependencies`, creating `package-lock.json`; `node_modules/` is now gitignored. `npm audit --omit=dev` reported 0 vulnerabilities, and `npm ls express --depth=0` resolved `express@5.3.0`.
+- Added a real loopback HTTP test in `test/examples.test.js` covering Weld page middleware, route params, Express static delivery, and an atomic 500 response. The focused test passed twice: 30.6002 ms and 29.4914 ms for the test itself, 194.6162 ms and 192.4974 ms process duration.
+- Updated README, TODO, and changelog to state Express is development-only and remove the resolved integration gap. The project remains runtime-dependency-free for consumers.
+- Verification: `node --check test/examples.test.js` passed. The full example suite passed twice (10/10 in 238.9082 ms and 10/10 in 194.5403 ms); the integration assertion itself took 25.4363 ms and 25.8072 ms. Full `node --test` passed 165/165 in 8404.9075 ms.
+- Package verification: `npm pack --dry-run --json` exited 0 with the intended 11 published files and no lockfile, tests, examples, or dev dependencies; `npm ls --omit=dev` was empty. `npm audit --omit=dev` reported 0 vulnerabilities, `git diff --check` passed, and no attribution strings were found in changed task files.
+- Review/limits: reviewed the dependency, test, docs, TODO, changelog, and lockfile diff. Express remains absent from production dependencies and published package contents. `node_modules/` is ignored. This local integration covers Express 5.3.0 behavior, not Express 4 or a production deployment.
+- Rollback: remove Express from `devDependencies` and delete `package-lock.json`, the integration test, and matching docs/TODO/changelog entries; no runtime data migration is involved.
+
+## Lazy page loading — 2026-12-26
+
+- Objective/status: add `load(filename, true)` for deferred first-use compilation while preserving eager `load(filename)` behavior. Status: complete.
+- Baseline: Node v26.13.1 satisfies the declared Node >=20 runtime. No open PRs were reported. `node --check src/compiler.js`, `node --check test/weld.test.js`, and `git diff --check` passed. The load-focused baseline passed 20/20.
+- Changed `src/compiler.js` to validate a boolean lazy argument and skip the kickoff compile when true; all existing `ready`/handler/render paths still trigger compilation. Updated `types/index.d.ts`, README, full docs, TODO, and changelog.
+- Tests: added one deterministic read-count test proving no compilation occurs during `load(filename, true)` and exactly one occurs on first render; extended boundary validation for a non-boolean lazy argument.
+- Verification: `node --check src/compiler.js` and `node --check test/weld.test.js` passed after editing. Lazy/eager load tests passed 4/4 twice (296.9466 ms and 309.5171 ms). `node --test test/examples.test.js` passed 9/9 twice (81.8741 ms and 86.511 ms). Full `node --test` passed 164/164 in 7698.1101 ms. `git diff --check` passed and no attribution strings were found in changed task files.
+- Review/limits: reviewed runtime, tests, declarations, README, docs, TODO, changelog, and progress diff. The public signature is additive (`lazy?: boolean`); eager behavior remains the default. No dependency, migration, secret, or serialized-format change. `TASK_PROGRESS.md` remains unignored.
+- Rollback: remove the `lazy` argument and kickoff guard from `src/compiler.js`, then revert its test/type/docs/changelog entries. No data migration is involved.
+
+## Vanilla server listener — phase 1 — 2026-12-26
+
+- Objective/status: add a safe vanilla Node `page.listener()` without changing Express `handler()` behavior. Status: complete.
+- Baseline: the public gap is documented in `TODO.md`; `page.handler()` without `next` returns a rejection, so direct use with `http.createServer` can terminate on failure.
+- Changed: compiled and loaded pages expose `listener(request, response)`. It delegates normal rendering, logs caught errors, returns a plain 500 before headers, and destroys an already-started response rather than writing an invalid second response.
+- Tests added: successful listener rendering, pre-write block failure with 500, post-write failure destruction, response-completion failure destruction, destruction failure containment, and loaded-page compile failure handling. No public signature was changed; one requested method was added.
+- Phase 1 verification: `node --check src/compiler.js` and `node --check test/weld.test.js` passed. The listener-focused tests passed twice after the final error-hardening edit: 6/6 in 87.7233 ms and 6/6 in 82.7032 ms.
+- Phase 2: simplified the README quick start to `http.createServer(page.listener)`, documented listener behavior and removed the unsafe manual wrapper from the API reference, removed the resolved gap from `TODO.md`, and added an Unreleased changelog entry.
+- Final verification: `node --test test/examples.test.js` passed twice (9/9 in 101.766 ms and 9/9 in 95.7529 ms); `node --test` passed 163/163 in 7647.6899 ms; `package.json` parsed; `git diff --check` passed. The edited JavaScript syntax checks passed. No attribution strings were found in the changed tracking, docs, runtime, test, type, or TODO files.
+- Review/limits: reviewed the complete listener runtime/type/test/docs diff and updated only directly related surfaces. `handler()` behavior remains unchanged; `listener()` is additive. No real external HTTP/browser integration was added beyond the existing tests. `TASK_PROGRESS.md` remains unignored.
+- Rollback: revert `listener()` from `src/compiler.js`, its type declaration, tests, and matching docs/TODO/changelog entries; no data migration or serialized-format change is involved.
+
+## Compile retry backoff — 2026-12-26
+
+- Objective/status: prevent persistently broken `load()` pages from recompiling on every request while preserving automatic recovery. Status: complete.
+- Baseline: `node --check src/compiler.js` and `node --check test/weld.test.js` passed; `git diff --check` passed. The known behavior was every request retrying a failed compile.
+- Changed `src/compiler.js` to cache a failed compile error for 250 ms before retrying, clear the cached failure on success or `invalidate()`, and continue reporting each actual compile failure. Added a deterministic test with a fake clock and read counter, and updated recovery tests to advance the clock past the delay. Aligned the `LoadedPage.ready` declaration comment in `types/index.d.ts`.
+- Updated `README.md` and `docs/index.html` for the retry behavior, moved the resolved item out of `TODO.md`, and added an Unreleased `Fixed` changelog entry.
+- Initial full suite: 156 passed, 1 failed. The watcher recovery test called `waitForOutput()` immediately after a corrected file write and observed the intentionally cached failure before the 20 ms watcher debounce/next compile. Kept the runtime backoff and updated the polling helper to treat transient render rejection as “not yet matching,” matching how that helper is used for eventual watcher recovery.
+- Verification: `node --check src/compiler.js` and `node --check test/weld.test.js` passed. Retry-focused tests passed 4/4 twice. The watcher recovery regression passed twice. The full suite passed 157/157 in 6987.6198 ms, including the HTTP benchmark smoke test. `git diff --check` passed.
+- Review/limits: reviewed the full runtime, type, test, documentation, TODO, and changelog diff. The change preserves the public signatures and successful-compile cache; it only bounds failed compile retries. No dependency, migration, secret, or API-return-shape change. The unrelated `.github/workflows/ci.yml` deletion and `.github/` ignore remain untouched. `TASK_PROGRESS.md` remains unignored.
+- Rollback: revert the 250 ms failure cache in `src/compiler.js` and its focused test/docs entries if request-by-request retries must be restored; no data migration is involved.
+
+## Release-blocker test repair — 2026-12-26
+
+- Objective/status: fix the highest-priority verified release blocker from the project review. Status: complete.
+- Root cause: `example/page.html` intentionally moved browser code into `example/public/users.js`, but `test/weld.test.js` still required rendered HTML to contain literal `weld.users`.
+- Changed: updated the shipped-example test name and removed only the stale inline-consumer assertion. The test still proves server-side row export and loading of the external client asset; `test/examples.test.js` separately executes that asset against `weld.users`.
+- Baseline: `node --check test/weld.test.js` passed; the focused test failed 0/1 on the stale assertion before the fix.
+- Verification: `node --check test/weld.test.js` passed. The repaired focused test passed twice (1/1 in 77.3627 ms and 84.2078 ms). `node --test` passed the full suite: 156/156, 0 failed, in 8204.9453 ms. `git diff --check` passed.
+- Remaining/limits: the unrelated deletion of `.github/workflows/ci.yml` remains untouched and means CI remains absent from the working tree until the user restores or replaces it. No runtime code or public behavior changed; no changelog entry is required.
+
+## Ignore GitHub metadata — 2026-12-26
+
+- Objective/status: add a repository `.gitignore` that excludes the entire `.github/` directory. Status: complete.
+- Files created/modified: created `.gitignore` with `.github/`; updated `TASK_PROGRESS.md`.
+- Verification: `git check-ignore` confirms `.github/` is ignored. The existing tracked deletion of `.github/workflows/ci.yml` remains visible because ignore rules do not affect already tracked files.
+- Tests: no tests added or run; this change only affects Git ignore behavior.
+
+## Project learning refresh — 2026-12-26
+
+- Objective/status: refresh project knowledge after the `AGENTS.md` rule update and persist reusable WeldJS guidance. Status: complete.
+- Inspected: current `AGENTS.md`, `CLAUDE.md`, `package.json`, `README.md`, `TODO.md`, `CHANGELOG.md`, `.gitattributes`, all `src/*.js` modules, `types/index.d.ts`, representative and enumerated tests, examples, benchmark test wiring, docs structure, git status/branches/log, and open PRs. No existing `.github/skills` or `.agents/skills` content was present. No open remote PRs were reported.
+- Confirmed architecture: byte scanner -> include expansion/setup compilation -> static buffers plus concurrent request handlers -> validated namespaced client exports. File router and watcher operate from startup state; `shared()` caches process resources; setup scope is request-shared trusted code.
+- Files changed/created: updated `AGENTS.md` with confirmed project facts and repository conventions; created `.github/skills/weldjs-development/SKILL.md`; appended this progress section. No runtime, API, dependency, generated, or user-visible documentation behavior changed; no changelog entry is required.
+- User policy fields: the structured clarification request for unconfirmable generated/off-limits/branch-rule details was cancelled. Those fields remain `FILL IN`; no assumptions were introduced.
+- Baseline verification: `git diff --check` exited 0. `node --test` ran 156 tests on Node 26.13.1: 155 passed and 1 pre-existing test failed (`the shipped example page compiles and exports its rows`), because that assertion expects literal `weld.users` in `example/page.html` although the client code now lives in `example/public/users.js`. This is not caused by the documentation-only changes. No tests were added or updated.
+- Working-tree safeguards: preserved the user's existing `AGENTS.md` modification and unrelated deletion of `.github/workflows/ci.yml`. No commits, staging, pushes, or dependency/lockfile changes.
+- Post-edit verification: `git diff --check` exited 0; skill frontmatter validation printed `skill frontmatter: ok`; `node --test test/examples.test.js` passed 9/9 in 85.4413 ms. The complete new skill and task-progress section were reviewed, and the modified `AGENTS.md` facts were reconciled against the full current file. No new runtime error was found.
+- Remaining/limits: none for project familiarization. The baseline full-suite failure remains unresolved and is outside this learning task. SQLite/Express/browser integration, cross-platform watcher behavior, and benchmark capacity were not reverified; `TASK_PROGRESS.md` is not ignored and remains visible in the working tree by design.
+
 ## Pre-commit documentation and example audit — 2026-10-17
 
 - Objective/status: complete with explicit integration limits below. README, full docs, and shipped examples now match current behavior; all available pre-commit checks passed. Existing uncommitted watcher/HTTP benchmark work and snapshot deletion preserved; main matches cached origin/main, no other branches. Remote PR check remains unavailable (gh not installed).

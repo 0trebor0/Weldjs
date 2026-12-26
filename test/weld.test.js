@@ -196,7 +196,7 @@ function fakeResponse() {
   response.setHeader = (k, v) => { response.headers[k.toLowerCase()] = v; };
   response.getHeader = (k) => response.headers[k.toLowerCase()];
   response.write = (chunk) => { response.chunks.push(Buffer.from(chunk)); return true; };
-  response.end = () => { response.ended = true; };
+  response.end = (body) => { response.ended = true; response.body = body; };
   return response;
 }
 
@@ -258,6 +258,35 @@ test('load returns a page synchronously and serves once compiled', async () => {
   assert.match(Buffer.concat(response.chunks).toString(), /\)\.users=/);
 });
 
+test('lazy load defers compilation until the first page use', async () => {
+  const target = path.join(os.tmpdir(), `weld-lazy-${process.pid}.html`);
+  fsMod.writeFileSync(target, '<weld var="v">return 1;</weld>');
+
+  const originalReadFileSync = fsMod.readFileSync;
+  let reads = 0;
+  fsMod.readFileSync = (...args) => {
+    if (path.resolve(args[0]) === target) reads += 1;
+    return originalReadFileSync(...args);
+  };
+
+  try {
+    const page = load(target, true);
+
+    assert.equal(reads, 0, 'lazy load compiled during the call');
+    assert.deepEqual(page.dependencies, []);
+    assert.equal(page.parts, undefined);
+
+    const output = (await page.renderToBuffer()).toString();
+
+    assert.equal(reads, 1, 'lazy page did not compile exactly once');
+    assert.match(output, /\)\.v=1;/);
+    assert.ok(Array.isArray(page.parts));
+  } finally {
+    fsMod.readFileSync = originalReadFileSync;
+    fsMod.unlinkSync(target);
+  }
+});
+
 test('load caches by resolved path so setup runs once', async () => {
   const target = FIXTURE;
 
@@ -291,18 +320,63 @@ test('a held page recovers after the file is corrected, without reloading it', a
   const target = path.join(os.tmpdir(), `weld-recover-${process.pid}.html`);
   fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 1;');   // missing </weld>
 
-  // The real server pattern: load once at boot, then hold this object forever.
-  const page = load(target);
-  await assert.rejects(() => page.ready, /Missing <\/weld>/);
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
 
-  fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 42;</weld>');
+  try {
+    // The real server pattern: load once at boot, then hold this object forever.
+    const page = load(target);
+    await assert.rejects(() => page.ready, /Missing <\/weld>/);
 
-  // Same object, no second load() call, no restart.
-  const output = (await page.renderToBuffer()).toString();
-  assert.match(output, /\)\.x=42;/);
-  assert.ok(Array.isArray(page.parts));
+    fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 42;</weld>');
+    now += 250;
 
-  fsMod.unlinkSync(target);
+    // Same object, no second load() call, no restart.
+    const output = (await page.renderToBuffer()).toString();
+    assert.match(output, /\)\.x=42;/);
+    assert.ok(Array.isArray(page.parts));
+  } finally {
+    Date.now = originalNow;
+    fsMod.unlinkSync(target);
+  }
+});
+
+test('a failed load reuses its error until the retry interval expires', async () => {
+  const target = path.join(os.tmpdir(), `weld-retry-${process.pid}.html`);
+  fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 1;');
+
+  const originalNow = Date.now;
+  const originalReadFileSync = fsMod.readFileSync;
+  let now = originalNow();
+  let reads = 0;
+
+  Date.now = () => now;
+  fsMod.readFileSync = (...args) => {
+    if (path.resolve(args[0]) === target) reads += 1;
+    return originalReadFileSync(...args);
+  };
+
+  try {
+    const page = load(target);
+    await assert.rejects(() => page.ready, /Missing <\/weld>/);
+    await assert.rejects(() => page.ready, /Missing <\/weld>/);
+    await assert.rejects(() => page.renderToBuffer(), /Missing <\/weld>/);
+    assert.equal(reads, 1, 'a request retried before the backoff expired');
+
+    fsMod.writeFileSync(target, '<p>fixed</p>');
+    now += 249;
+    await assert.rejects(() => page.ready, /Missing <\/weld>/);
+    assert.equal(reads, 1, 'the last backoff millisecond retried too early');
+
+    now += 1;
+    assert.equal((await page.renderToBuffer()).toString(), '<p>fixed</p>');
+    assert.equal(reads, 2, 'the file was not retried after the backoff');
+  } finally {
+    Date.now = originalNow;
+    fsMod.readFileSync = originalReadFileSync;
+    fsMod.unlinkSync(target);
+  }
 });
 
 test('a successful compile is not repeated on later requests', async () => {
@@ -329,26 +403,43 @@ test('a failed compile is evicted so a corrected file can be loaded', async () =
   const target = path.join(os.tmpdir(), `weld-evict-${process.pid}.html`);
   fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 1;');   // missing </weld>
 
-  const broken = load(target);
-  await assert.rejects(() => broken.ready, /Missing <\/weld>/);
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
 
-  // Caching the failure would leave the page broken until the process restarted.
-  fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 1;</weld>');
-  await assert.doesNotReject(() => load(target).ready);
+  try {
+    const broken = load(target);
+    await assert.rejects(() => broken.ready, /Missing <\/weld>/);
 
-  fsMod.unlinkSync(target);
+    // Caching the failure would leave the page broken until the process restarted.
+    fsMod.writeFileSync(target, '<p>a</p><weld var="x">return 1;</weld>');
+    now += 250;
+    await assert.doesNotReject(() => load(target).ready);
+  } finally {
+    Date.now = originalNow;
+    fsMod.unlinkSync(target);
+  }
 });
 
 test('a file that does not exist yet can be loaded once it appears', async () => {
   const target = path.join(os.tmpdir(), `weld-later-${process.pid}.html`);
   try { fsMod.unlinkSync(target); } catch { /* not there yet */ }
 
-  await assert.rejects(() => load(target).ready, /ENOENT/);
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
 
-  fsMod.writeFileSync(target, '<p>now exists</p>');
-  await assert.doesNotReject(() => load(target).ready);
+  try {
+    const page = load(target);
+    await assert.rejects(() => page.ready, /ENOENT/);
 
-  fsMod.unlinkSync(target);
+    fsMod.writeFileSync(target, '<p>now exists</p>');
+    now += 250;
+    await assert.doesNotReject(() => page.ready);
+  } finally {
+    Date.now = originalNow;
+    fsMod.unlinkSync(target);
+  }
 });
 
 test('a loaded page exposes the same surface as a compiled one', async () => {
@@ -365,7 +456,7 @@ test('a loaded page exposes the same surface as a compiled one', async () => {
   assert.ok(Array.isArray(loaded.parts));
 });
 
-test('the shipped example page compiles and exports its rows', {
+test('the shipped example page exports its rows and loads the client asset', {
   skip: HAS_SQLITE ? false : 'example/page.html requires node:sqlite (Node 22.5+)'
 }, async () => {
   // The example is the first thing a reader runs, so it is worth proving it
@@ -374,7 +465,6 @@ test('the shipped example page compiles and exports its rows', {
   const output = (await page.renderToBuffer()).toString();
 
   assert.match(output, /\)\.users=\[/, 'the example did not export its rows');
-  assert.ok(output.includes('weld.users'), 'the example page does not read weld.users');
   assert.match(output, /<script src="\/assets\/users\.js"><\/script>/);
 });
 
@@ -1069,6 +1159,7 @@ test('malformed weld attributes are rejected with a position', async () => {
 test('load validates its argument', () => {
   assert.throws(() => load(42), /non-empty string path/);
   assert.throws(() => load(''), /non-empty string path/);
+  assert.throws(() => load(FIXTURE, {}), /lazy argument must be a boolean/);
 });
 
 test('handler renders and ends the response without a wrapper', async () => {
@@ -1143,6 +1234,95 @@ test('handler returns a rejected promise, not a throw, when next is absent', asy
   await assert.rejects(() => result, /requires a response with a write\(\) method/);
 });
 
+test('listener serves a successful page without a wrapper', async () => {
+  const page = await compileSource('<p>safe</p><weld var="v">return 1;</weld>');
+  const response = fakeResponse();
+
+  await page.listener(Object.create(null), response);
+
+  assert.ok(response.ended);
+  assert.equal(response.headers['content-type'], 'text/html; charset=utf-8');
+  assert.match(Buffer.concat(response.chunks).toString(), /<p>safe<\/p>/);
+});
+
+test('listener catches a pre-write failure and sends a plain 500 response', async () => {
+  const page = await compileSource('<p>safe</p><weld var="v">throw new Error("query failed");</weld>');
+  const response = fakeResponse();
+  const errors = [];
+  const original = console.error;
+  console.error = (error) => errors.push(error);
+
+  try {
+    await page.listener(Object.create(null), response);
+  } finally {
+    console.error = original;
+  }
+
+  assert.equal(response.statusCode, 500);
+  assert.equal(response.headers['content-type'], 'text/plain; charset=utf-8');
+  assert.equal(response.body, 'Internal Server Error');
+  assert.equal(response.chunks.length, 0);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /query failed/);
+});
+
+test('listener destroys a response when a failure arrives after headers are sent', async () => {
+  const page = await compileSource('<p>safe</p>');
+  const response = fakeResponse();
+  response.headersSent = true;
+  response.write = () => { throw new Error('socket failed'); };
+  response.destroy = (error) => { response.destroyedBy = error; };
+  const original = console.error;
+  console.error = () => {};
+
+  try {
+    await page.listener(Object.create(null), response);
+  } finally {
+    console.error = original;
+  }
+
+  assert.match(response.destroyedBy.message, /socket failed/);
+  assert.equal(response.ended, false);
+});
+
+test('listener destroys a response when sending the 500 also fails', async () => {
+  const page = await compileSource('<weld var="v">throw new Error("query failed");</weld>');
+  const response = fakeResponse();
+  const responseError = new Error('response failed');
+  response.end = () => { throw responseError; };
+  response.destroy = (error) => { response.destroyedBy = error; };
+  const original = console.error;
+  console.error = () => {};
+
+  try {
+    await page.listener(Object.create(null), response);
+  } finally {
+    console.error = original;
+  }
+
+  assert.equal(response.destroyedBy, responseError);
+});
+
+test('listener contains a response destruction failure', async () => {
+  const page = await compileSource('<p>safe</p>');
+  const response = fakeResponse();
+  response.headersSent = true;
+  response.write = () => { throw new Error('socket failed'); };
+  response.destroy = () => { throw new Error('destroy failed'); };
+  const errors = [];
+  const original = console.error;
+  console.error = (error) => errors.push(error);
+
+  try {
+    await page.listener(Object.create(null), response);
+  } finally {
+    console.error = original;
+  }
+
+  assert.equal(errors.length, 2);
+  assert.match(errors[1].message, /destroy failed/);
+});
+
 test('handler serves a complete response over real HTTP', async () => {
   const page = await compileSource('<!doctype html><p>hi</p><weld var="v">return { a: 1 };</weld>');
   const server = http.createServer((req, res) => page.handler(req, res, () => {
@@ -1168,6 +1348,25 @@ test('handler serves a complete response over real HTTP', async () => {
   assert.equal(received.headers['content-length'], String(Buffer.byteLength(received.body)));
   assert.equal(received.headers['transfer-encoding'], undefined, 'fell back to chunked encoding');
   assert.match(received.body, /\)\.v=\{"a":1\};/);
+});
+
+test('loaded page listener catches compilation failures as HTTP 500 responses', async () => {
+  const target = path.join(os.tmpdir(), `weld-listener-${process.pid}.html`);
+  fsMod.writeFileSync(target, '<weld var="v">return 1;');
+  const response = fakeResponse();
+  const original = console.error;
+  console.error = () => {};
+
+  try {
+    const page = load(target);
+    await page.listener(Object.create(null), response);
+  } finally {
+    console.error = original;
+    fsMod.unlinkSync(target);
+  }
+
+  assert.equal(response.statusCode, 500);
+  assert.equal(response.body, 'Internal Server Error');
 });
 
 test('handler returns a promise when called without next', async () => {
@@ -2099,7 +2298,7 @@ async function waitFor(read, ok, timeout = WAIT_TIMEOUT) {
 // Renders until the output matches, or the timeout expires.
 function waitForOutput(page, pattern, timeout = WAIT_TIMEOUT) {
   return waitFor(
-    async () => (await page.renderToBuffer()).toString(),
+    async () => page.renderToBuffer().then((output) => output.toString(), () => ''),
     (output) => pattern.test(output),
     timeout
   );
