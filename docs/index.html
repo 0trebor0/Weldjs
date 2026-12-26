@@ -697,10 +697,11 @@ browser: weld.users</code></pre>
 <pre><code>&lt;weld var="rows"&gt; in /app/page.html: Cannot export more than 1048576 bytes per page;
 the emitted &lt;script&gt; payload reached 1200028 bytes</code></pre>
 
-  <p>Raise it per page with <code>compileSource(src, { maxExportBytes })</code>, which validates
-  the value at compile time rather than on the first request. But if you are approaching the
-  default, the data almost certainly wants paginating or fetching from the client rather than
-  inlining into the document.</p>
+  <p>Configure the byte and depth limits per page with
+  <code>compileSource(src, { maxExportBytes, maxDepth })</code>, which validates both values at
+  compile time. <code>maxDepth</code> can lower the default nesting limit from 64 to any integer
+  from 1 through 64. If you are approaching the byte default, the data almost certainly wants
+  paginating or fetching from the client rather than inlining into the document.</p>
 
   <p>See <a href="#security">Security</a> for why these are enforced rather than conveniences.</p>
 </section>
@@ -872,13 +873,11 @@ app.get('/profile', page.handler);</code></pre>
   <h2>API</h2>
 
   <div class="warn">
-    <p><strong>Stability: pre-1.0.</strong> Everything below works as described and is covered by
-    tests, but nothing is frozen. <code>load</code>, <code>router</code>, <code>page.handler</code>,
-    <code>page.render</code> and the export rules are settled in shape and unlikely to change.
-    The <strong>browser-side contract</strong> — a <code>var</code> block assigning to
-    <code>window.weld</code> — was settled deliberately before wider adoption and is now
-    intended to be stable; it is what a page author programs against, so it is the one thing
-    here that will not be changed casually. Treat <code>scan</code>, <code>serialize</code>,
+    <p><strong>Stability: pre-1.0, syntax stable.</strong> Everything below works as described
+    and is covered by tests. The <code>&lt;weld&gt;</code> delimiter, supported attributes,
+    setup/request block behavior, and browser-side <code>window.weld</code> contract are stable
+    now. Changing any of them requires a documented breaking release. Other public APIs may
+    still evolve before 1.0. Treat <code>scan</code>, <code>serialize</code>,
     <code>assertSerializable</code> and <code>page.parts</code> as internals that happen to be
     exported.</p>
   </div>
@@ -942,12 +941,14 @@ console.log(page.dependencies);   // [] before this point, populated after
         <td>Emitted <code>&lt;script&gt;</code> bytes one render may produce. Must be an integer
           of at least 1024; validated at compile time, so a bad value throws here rather than on
           the first request.</td></tr>
+      <tr><td><code>maxDepth</code></td><td><code>64</code></td>
+        <td>Maximum nested export depth. Must be an integer from 1 through 64.</td></tr>
       <tr><td><code>warnOnMutableSetup</code></td><td><code>true</code></td>
         <td>Set <code>false</code> to silence the shared-setup-scope warning.</td></tr>
     </tbody>
   </table>
   <p>Passing a non-object, a non-string <code>filename</code>, or an out-of-range
-  <code>maxExportBytes</code> throws <code>TypeError</code>.</p>
+  <code>maxExportBytes</code> or <code>maxDepth</code> throws <code>TypeError</code>.</p>
 
   <div class="sig">page.handler(request, response, next?)</div>
   <p>A ready-made route handler. Renders the page, ends the response, and forwards any failure
@@ -1117,9 +1118,9 @@ emitted: &lt;script&gt;(window.weld=window.weld||{}).v="require(\"fs\"); doSomet
     <li>No body parser, sessions, authentication, or database abstraction, by design.</li>
     <li><code>renderToBuffer()</code> copies the whole page into one buffer; <code>render()</code>
       writes the static buffers directly and is about 16x cheaper per request.</li>
-    <li>Exports are capped at 1 MiB per render and 64 levels of nesting. The size limit is
-      configurable per page via <code>maxExportBytes</code>; the depth limit is still a
-      constant.</li>
+    <li>Exports are capped at 1 MiB per render and 64 levels of nesting by default. Both limits
+      are configurable per page via <code>maxExportBytes</code> and <code>maxDepth</code>;
+      depth cannot exceed the fixed 64-level security bound.</li>
     <li>Exported data lands on one <code>window.weld</code> object, so the only name a page must
       leave alone is <code>weld</code> itself.</li>
     <li><code>watch()</code> uses one OS watch handle per distinct directory across watched pages.

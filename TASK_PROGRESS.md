@@ -1,5 +1,26 @@
 # Task Progress
 
+## Configurable export depth — 2026-12-26
+
+- Objective/status: allow each `compileSource` page to lower export nesting depth while preserving the 64-level safety maximum. Status: complete.
+- Baseline: `node --check src/serializer.js`, `src/compiler.js`, and `test/weld.test.js` passed; `git diff --check` passed; depth/export focused tests passed 4/4 in 76.4515 ms. Node v26.13.1 satisfies >=20.
+- Changed `createBudget(limit, maxDepth)` to carry and validate the depth policy, threaded `compileSource({ maxDepth })` through all render paths, updated public types, and added deterministic acceptance/rejection coverage for 1, 2, 0, 65, and fractional values.
+- Updated README, full docs, TODO, and changelog. Default behavior remains 64 and direct `serialize`/`assertSerializable` calls remain source-compatible.
+- Existing manually constructed internal `Budget` objects without `maxDepth` retain the 64 default, avoiding a runtime break for low-level consumers.
+- Verification: serializer/compiler syntax checks passed. The depth and export regression group passed 8/8 twice (111.1403 ms and 109.7731 ms). Full `node --test` passed 166/166 in 8019.1557 ms. `git diff --check` passed and no attribution strings were found.
+- Review/limits: reviewed the complete runtime, test, type, README, full-doc, TODO, changelog, and progress diff. The default remains 64; values above 64 are refused. Existing custom budget objects without `maxDepth` remain compatible. No migration or serialized-format change is involved. `TASK_PROGRESS.md` remains unignored.
+- Rollback: remove the `maxDepth` budget field and compile option, then revert its tests/types/docs/changelog entries; no data migration is required.
+
+## Syntax stability decision — 2026-12-26
+
+- Objective/status: resolve the `<weld>` syntax TODO after the user selected stable-now semantics. Status: complete.
+- Policy: `<weld>`, supported attributes, block behavior, and `window.weld.<name>` are stable before 1.0. Any change requires a documented breaking release; no near-miss or legacy-tag warning is added.
+- Baseline: `node --test test/examples.test.js` passed 10/10 in 230.2813 ms; `git diff --check` passed.
+- Files changed: README and full docs were aligned, the open syntax decision was removed from TODO, and the Unreleased changelog records the stability policy. No runtime, scanner, test, or dependency behavior changed.
+- Verification: `node --test test/examples.test.js` passed twice (10/10 in 201.1486 ms and 10/10 in 227.4708 ms). `git diff --check` passed. The complete policy diff was reviewed; README examples, Weld block syntax, Express docs, and attribution checks passed. No runtime or API behavior changed.
+- Review/limits: the older changelog entry describing the browser contract as undecided remains as historical record and is intentionally not rewritten. `TASK_PROGRESS.md` remains unignored.
+- Rollback: revert the stability paragraph and changelog entry, and restore the open syntax decision in `TODO.md`; no code/data migration is involved.
+
 ## Express integration testing — 2026-12-26
 
 - Objective/status: replace the stub-only Express coverage with a real local integration test while keeping Express development-only. Status: complete.

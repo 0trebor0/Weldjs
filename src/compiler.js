@@ -5,7 +5,12 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { once } = require('node:events');
 const { scan, WeldSyntaxError } = require('./scanner');
-const { clientScript, createBudget, MAX_EXPORT_BYTES } = require('./serializer');
+const {
+  clientScript,
+  createBudget,
+  MAX_DEPTH,
+  MAX_EXPORT_BYTES
+} = require('./serializer');
 const { shared } = require('./shared');
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -252,8 +257,9 @@ async function compileSource(input, options = {}) {
   const exportLimit = options.maxExportBytes === undefined
     ? MAX_EXPORT_BYTES
     : options.maxExportBytes;
+  const maxDepth = options.maxDepth === undefined ? MAX_DEPTH : options.maxDepth;
 
-  createBudget(exportLimit);   // fail at compile, not on the first request
+  createBudget(exportLimit, maxDepth);   // fail at compile, not on the first request
 
   const filename = path.resolve(options.filename || 'page.html');
 
@@ -289,7 +295,7 @@ async function compileSource(input, options = {}) {
     const nonce = nonceFor(response);
     // One budget for the whole page, so several blocks cannot each spend the
     // full limit and leave the request holding a multiple of it.
-    const budget = createBudget(exportLimit);
+    const budget = createBudget(exportLimit, maxDepth);
     const chunks = [];
 
     for (const part of runtimeParts) {
@@ -362,7 +368,7 @@ async function compileSource(input, options = {}) {
 
     const values = await resolveValues(request, response);
     const nonce = nonceFor(response);
-    const budget = createBudget(exportLimit);
+    const budget = createBudget(exportLimit, maxDepth);
 
     const chunks = [];
     let total = 0;

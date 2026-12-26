@@ -35,6 +35,8 @@ export interface CompileOptions {
    * Must be an integer of at least 1024. Defaults to 1 MiB.
    */
   maxExportBytes?: number;
+  /** Maximum nested export depth, from 1 through 64. Defaults to 64. */
+  maxDepth?: number;
   /** Set false to silence the shared-setup-scope warning. */
   warnOnMutableSetup?: boolean;
 }
@@ -115,6 +117,7 @@ export interface Budget {
   /** Actual emitted UTF-8 bytes; the counter the limit is defined against. */
   bytes: number;
   limit: number;
+  maxDepth?: number;
 }
 
 export declare class WeldSyntaxError extends SyntaxError {

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The `<weld>` syntax and `window.weld.<name>` browser contract are documented as stable before 1.0. Future syntax or browser-contract changes require an explicit documented breaking release; near-miss tag warnings are intentionally not added.
 - Development watching now shares one OS handle per directory across pages and partials, filters changes to subscribed filenames, and releases a handle only after its last subscriber closes. Watching follows repeated atomic file replacement; `watcher.files` remains a file list. An OS event without a filename rebuilds the directory's subscribers.
 - Compiling pages without includes reuses the initial scan instead of parsing each document twice, reducing startup work for large page collections. Pages with includes keep the final expanded-document validation.
 - Large exports reuse fixed script escapes and measure only the script wrapper after the serialized data has been counted. This reduces work for HTML text and Unicode payloads while preserving emitted bytes, exact per-render size limits, CSP nonces, and validation.
@@ -11,6 +12,7 @@
 
 ### Added
 
+- `compileSource(src, { maxDepth })` can lower the per-page export nesting limit from its 64-level default. Values must remain within the 1–64 security bound and are validated at compile time.
 - Express is now a development-only dependency, with a local HTTP integration test covering real Express routing, static asset delivery, and atomic error responses. It is not installed as a runtime dependency of published WeldJS packages.
 - `load(filename, true)` defers page compilation until the first request or explicit `page.ready` access, reducing startup work for pages that are rarely used. Eager background compilation remains the default.
 - `page.listener` safely serves loaded or compiled pages from a vanilla Node HTTP server. It preserves normal rendering, reports failures as plain-text 500 responses before headers are sent, and destroys responses that have already started.

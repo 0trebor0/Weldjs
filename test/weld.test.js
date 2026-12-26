@@ -1793,6 +1793,26 @@ test('the export limit is configurable per page', async () => {
   await assert.rejects(() => compileSource(source, { maxExportBytes: 1.5 }), /integer/);
 });
 
+test('the export depth is configurable per page without exceeding the safety bound', async () => {
+  const source = '<weld var="v">return { child: { leaf: 1 } };</weld>';
+  const shallow = await compileSource(source, { maxDepth: 1 });
+
+  await assert.rejects(
+    () => shallow.renderToBuffer(),
+    /Cannot export data nested deeper than 1 levels at \$\.child\.leaf/
+  );
+
+  const roomy = await compileSource(source, { maxDepth: 2 });
+  assert.match((await roomy.renderToBuffer()).toString(), /\.v=\{"child":\{"leaf":1\}\}/);
+
+  for (const maxDepth of [0, 65, 1.5]) {
+    await assert.rejects(
+      () => compileSource('<weld var="v">return 1;</weld>', { maxDepth }),
+      /Export depth must be an integer between 1 and 64/
+    );
+  }
+});
+
 test('line separators and ampersands are escaped', () => {
   const input = `a${String.fromCharCode(0x2028)}b${String.fromCharCode(0x2029)}c&d`;
   assert.equal(serialize(input), '"a\\u2028b\\u2029c\\u0026d"');

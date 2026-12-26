@@ -224,15 +224,18 @@ JSON-compatible primitives, arrays, and plain objects. Enforced at render time:
   that key would set the client object's prototype.
 - `undefined`, functions, symbols, bigints, non-finite numbers, circular references, and
   non-plain objects are rejected.
-- Data nested deeper than 64 levels is rejected.
+- Data nested deeper than 64 levels is rejected by default. `compileSource` pages may
+  lower this to an integer from 1 through 64 with `maxDepth`.
 - More than 1 MiB of emitted `<script>` payload per render is rejected, measured in UTF-8
   bytes after escaping and summed across every block on the page. Configurable per page
   with `maxExportBytes`.
 
 ## Documentation
 
-The API is pre-1.0. The browser contract is `window.weld.<name>`; low-level exports
-such as `scan`, `serialize`, and `page.parts` should be treated as internals.
+The API is pre-1.0, but the `<weld>` syntax and browser contract
+`window.weld.<name>` are stable now. A syntax or browser-contract change requires a
+documented breaking release. Low-level exports such as `scan`, `serialize`, and
+`page.parts` should be treated as internals.
 
 Full docs — tutorial, guide, API reference, and security notes — are a single
 self-contained page at [`docs/index.html`](docs/index.html). Open it directly, or serve it:

@@ -83,14 +83,6 @@ page path alongside `page.filename` inside a failing run.
 - **Why it is not gating:** a permanently red build trains people to ignore it, and tuning
   timings blind against a runner nobody can reproduce on is how tests become meaningless.
 
-### Decide whether the syntax is final
-
-The `<node>` to `<weld>` rename was breaking, and the failure mode was silent: an
-unrecognised tag passes through as ordinary HTML. Any future change carries that property.
-
-- **Fix:** decide while the page count is small; optionally warn on tags that look like a
-  WeldJS block but are not recognised.
-
 ### Literal `<weld>` inside a `<script>` body
 
 HTML entities are not decoded inside `<script>`, so `&lt;weld&gt;` there renders literally.
@@ -117,8 +109,6 @@ Two residuals, both known:
   Forcing it would mean a sleep-tuned test that is flaky on CI, which is worse than the gap.
 
 ## Known gaps
-
-- **`MAX_DEPTH` is still a constant** — only the export limit became configurable.
 
 ## Verified, no longer a concern
 

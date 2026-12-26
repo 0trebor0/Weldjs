@@ -40,12 +40,15 @@ function escapeChar(char) {
 // once a value has been walked, copied and stringified — by which point the
 // memory the limit exists to bound has already been allocated. `floor` is spent
 // during the walk to stop that happening.
-function createBudget(limit = MAX_EXPORT_BYTES) {
+function createBudget(limit = MAX_EXPORT_BYTES, maxDepth = MAX_DEPTH) {
   if (!Number.isInteger(limit) || limit < 1024) {
     throw new TypeError('Export limit must be an integer of at least 1024 bytes');
   }
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > MAX_DEPTH) {
+    throw new TypeError(`Export depth must be an integer between 1 and ${MAX_DEPTH}`);
+  }
 
-  return { floor: 0, bytes: 0, limit };
+  return { floor: 0, bytes: 0, limit, maxDepth };
 }
 
 // Spent during the walk, before the copy is complete. Every charge below is a
@@ -80,8 +83,11 @@ function spendBytes(budget, bytes) {
 // the value that gets written: JSON.stringify runs against the copy and cannot
 // observe a different result from an accessor or proxy on the original.
 function snapshot(value, depth, path, seen, budget) {
-  if (depth > MAX_DEPTH) {
-    throw new TypeError(`Cannot export data nested deeper than ${MAX_DEPTH} levels at ${path}`);
+  const maxDepth = budget.maxDepth === undefined ? MAX_DEPTH : budget.maxDepth;
+  if (depth > maxDepth) {
+    throw new TypeError(
+      `Cannot export data nested deeper than ${maxDepth} levels at ${path}`
+    );
   }
 
   if (value === null) {
